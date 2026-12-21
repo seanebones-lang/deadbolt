@@ -203,3 +203,13 @@ For trusted executors that need to stop already running local commands, the
 [owned-process cancellation reference](docs/EXECUTOR-CANCELLATION.md) adds a
 POSIX supervisor pattern with disposable acceptance. It does not
 change the gate into a sandbox or add enforcement to older packages.
+
+---
+
+## Built by NextEleven
+
+DeadBolt is free and open source under Apache-2.0. If you want help putting it
+in front of your own agents — or a check of where your AI keys, spend, and tool
+permissions are exposed — NextEleven offers a flat **$499 AI Spend-Leak Review**
+(findings in 48 hours) and scoped DeadBolt installation:
+**[nexteleven.dev/security](https://www.nexteleven.dev/security)**
