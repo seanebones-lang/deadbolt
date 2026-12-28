@@ -78,6 +78,15 @@ never the bearer. TTL must be 1..=86400 seconds; it does not slide with lease
 activity. Credential IDs remain reserved after expiry or revocation. Issue a new
 ID/file when rotating and revoke the old credential.
 
+**TTL guidance.** The CLI default is 3600 seconds (1 hour) for both admission
+and supervisor credentials; keep it. Issue per run, rotate before expiry, and
+revoke immediately on suspicion — revocation blocks the next admission, which
+`deadbolt drill` verifies with a steal-and-replay scenario (copied bearer
+works, operator revokes, replay denies, evidence row recorded). Issuing over
+14400 seconds (4 hours) prints a warning; the 24-hour maximum exists for
+deliberate operator decisions, not as a default. A stolen credential stays
+replayable until expiry or revocation, so lifetime is blast radius.
+
 Authentication, lease/policy checks and one-shot consumption share one SQLite
 writer transaction. A completed revocation blocks subsequent admissions even
 through another sidecar/DB connection. Revocation cannot cancel an admission

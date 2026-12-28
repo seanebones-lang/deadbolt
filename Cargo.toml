@@ -15,6 +15,7 @@ include = [
     "/examples/*.rs",
     "/examples/*.py",
     "/examples/*.js",
+    "/examples/policies/*",
     "/docs/**/*",
     "!/docs/assets/**",
     "!/docs/*.html",

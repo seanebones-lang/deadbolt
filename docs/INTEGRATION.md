@@ -337,8 +337,23 @@ in the downstream server if you want the model shown fewer tools.
 **Stable 2.0.0:** downstream processes no longer inherit
 `DEADBOLT_DB`, `DEADBOLT_EVENTS` or `DEADBOLT_SOCK`, in addition to the already
 removed operator/admission tokens and `DEADBOLT_ACTION_GRANTS`. Other application
-environment variables remain available. This avoids handing out operator state
+environment variables remain available by default. This avoids handing out operator state
 locations; the downstream still has the same OS user access and is not sandboxed.
+
+**Recommended: `--env-allow`.** One unrelated integration key in the proxy
+environment is enough to hand a downstream server authority it never needed.
+Pass an allowlist so the child receives only named variables:
+
+```sh
+deadbolt mcp-proxy --agent my-mcp-run-001 --env-allow PATH,HOME,DOWNSTREAM_API_KEY -- python3 your_mcp_server.py
+```
+
+The flag is comma-separated and repeatable. When present, every unlisted
+variable is stripped; `--env-allow ''` strips the whole environment (include
+`PATH`/`HOME` if your server needs them). DeadBolt token/location variables
+are always removed, even if named. Invalid variable names are refused before
+spawn. Omitting the flag keeps the inherited-environment behavior above —
+opt-in, so existing setups do not break silently.
 
 The executor assigns the fixed agent ID; model arguments cannot change it.
 By default the proxy opens the local store. To use a running sidecar, add
