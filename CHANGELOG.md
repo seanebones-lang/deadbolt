@@ -3,6 +3,24 @@
 Versioned GitHub releases identify publication and the exact source revision.
 The older `v0.1.1-product` tag is not the standalone hardening release.
 
+## Unreleased
+
+- `mcp-proxy --env-allow NAME[,NAME...]` (repeatable, opt-in): downstream MCP
+  servers receive only the named environment variables; `--env-allow ''`
+  strips the whole environment. DeadBolt token/location variables are always
+  removed. Omitting the flag keeps inherited-environment behavior.
+- Credential TTL guidance: 1-hour default documented as recommended, CLI
+  warns when issuing over 4 hours, and `deadbolt drill` now includes a
+  steal-and-replay-after-revocation scenario with evidence check.
+- Policy templates in `examples/policies/` (healthcare read-only, finance
+  spend-cap + exact-action, MSP ticket actions). Policy shapes only; no
+  compliance certification claim.
+- README CI badge removed while GitHub Actions cannot start (billing lock);
+  local gate documented instead. SECURITY.md refreshed to 2.0.2.
+- Dependency updates: clap 4.6.7 to 4.6.10 (Dependabot #125) and
+  ai-plugin-scanner-action 1.2.816 to 1.2.821 (Dependabot #126), landed in
+  this consolidated change after local gating.
+
 ## 2.0.2 — security release
 
 - Upgrade bundled rusqlite/SQLite to remediate RUSTSEC-2026-0459

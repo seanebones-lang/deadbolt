@@ -44,7 +44,7 @@ mod mcp;
 mod private_state;
 mod serve;
 mod witness;
-pub use mcp::mcp_proxy;
+pub use mcp::{mcp_proxy, mcp_proxy_with_env_allow};
 pub use serve::{bind_refused, default_bind_path, serve};
 pub use witness::WitnessSink;
 
@@ -2131,6 +2131,34 @@ impl Deadbolt {
         }
         if is_shutdown_tool("read_file") || !is_shutdown_tool("shutdown") {
             return Err(DeadboltError::DrillFailed("shutdown_name"));
+        }
+        // Steal-and-replay: a copied admission credential works until the
+        // operator revokes it; replaying the same bearer afterwards denies,
+        // and the revocation leaves an evidence row.
+        db.ensure_agent("drill-e")?;
+        db.set_policy(
+            "drill-e",
+            PolicyPatch {
+                tools_allow: Some(vec!["read_file".into()]),
+                ..PolicyPatch::default()
+            },
+        )?;
+        let cred_path = dir.0.path().join("drill-credential");
+        db.issue_credential("drill-e", "drill-key", 3600, &cred_path)?;
+        let stolen = fs::read_to_string(&cred_path)
+            .map_err(|_| DeadboltError::DrillFailed("credential_read"))?;
+        match db.admit_credential(&stolen, "drill-e", "read_file", None) {
+            Ok(AdmitDecision::Allow) => {}
+            _ => return Err(DeadboltError::DrillFailed("credential_allow")),
+        }
+        db.revoke_credential("drill-key")?;
+        match db.admit_credential(&stolen, "drill-e", "read_file", None) {
+            Err(DeadboltError::TokenRequired) => {}
+            _ => return Err(DeadboltError::DrillFailed("revoked_replay_not_denied")),
+        }
+        let exported = db.export("drill-e", false)?;
+        if !exported.iter().any(|row| row.kind == "credential_revoke") {
+            return Err(DeadboltError::DrillFailed("revoke_evidence_missing"));
         }
         Ok(())
     }

@@ -35,9 +35,30 @@ pub fn mcp_proxy(
     serve_sock: Option<&Path>,
     argv: &[String],
 ) -> Result<(), DeadboltError> {
+    mcp_proxy_with_env_allow(agent, gate, serve_sock, argv, None)
+}
+
+/// Like [`mcp_proxy`], with an opt-in downstream environment allowlist.
+///
+/// `None` keeps the legacy behavior: the child inherits the proxy
+/// environment minus DeadBolt's own token/location variables. `Some(names)`
+/// strips everything else: the child receives only the named variables that
+/// are set in the proxy environment (an empty list strips the whole
+/// environment). DeadBolt's own variables are always removed, even when
+/// named. Invalid variable names are refused before anything is spawned.
+/// Recommended whenever the proxy environment holds unrelated integration
+/// keys the downstream server does not need.
+pub fn mcp_proxy_with_env_allow(
+    agent: &str,
+    gate: &Deadbolt,
+    serve_sock: Option<&Path>,
+    argv: &[String],
+    env_allow: Option<&[String]>,
+) -> Result<(), DeadboltError> {
     if argv.is_empty() {
         return Err(DeadboltError::McpSpawn);
     }
+    let env_allow = validate_env_allow(env_allow)?;
     let grants = action_grants(agent)?;
     let scoped = std::env::var_os("DEADBOLT_ADMISSION_TOKEN").is_some();
     if scoped && serve_sock.is_none() {
@@ -50,15 +71,23 @@ pub fn mcp_proxy(
         }
         let sock = sock.clone();
         let agent = agent.to_string();
-        return spawn_proxy(argv, move |tool, dest, usd, arguments| {
-            admit_sidecar_call(&sock, &agent, &grants, tool, dest, usd, arguments)
-        });
+        return spawn_proxy(
+            argv,
+            env_allow.as_deref(),
+            move |tool, dest, usd, arguments| {
+                admit_sidecar_call(&sock, &agent, &grants, tool, dest, usd, arguments)
+            },
+        );
     }
     let gate = gate.clone();
     let agent = agent.to_string();
-    spawn_proxy(argv, move |tool, dest, usd, arguments| {
-        admit_in_process_call(&gate, &agent, &grants, tool, dest, usd, arguments)
-    })
+    spawn_proxy(
+        argv,
+        env_allow.as_deref(),
+        move |tool, dest, usd, arguments| {
+            admit_in_process_call(&gate, &agent, &grants, tool, dest, usd, arguments)
+        },
+    )
 }
 
 fn spend_after_admission(
@@ -195,18 +224,75 @@ fn sock_action_decision(sock: &Path, action: &ActionRequest) -> Option<String> {
     }
 }
 
+/// Variables DeadBolt never hands to a downstream server, allowlist or not.
+const RESERVED_ENV: [&str; 6] = [
+    "DEADBOLT_TOKEN",
+    "DEADBOLT_ADMISSION_TOKEN",
+    "DEADBOLT_ACTION_GRANTS",
+    "DEADBOLT_DB",
+    "DEADBOLT_EVENTS",
+    "DEADBOLT_SOCK",
+];
+
+fn validate_env_allow(env_allow: Option<&[String]>) -> Result<Option<Vec<String>>, DeadboltError> {
+    let Some(names) = env_allow else {
+        return Ok(None);
+    };
+    let mut cleaned: Vec<String> = Vec::new();
+    for name in names {
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let mut chars = name.chars();
+        let valid = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid {
+            return Err(DeadboltError::BadRequest);
+        }
+        if !cleaned.iter().any(|seen| seen == name) {
+            cleaned.push(name.to_string());
+        }
+    }
+    Ok(Some(cleaned))
+}
+
+/// Resolve the exact environment a child receives. `None` means inherit
+/// (minus [`RESERVED_ENV`], applied by the caller); `Some` is the complete
+/// set, reserved names excluded even when explicitly allowed.
+fn child_env(
+    env_allow: Option<&[String]>,
+    lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<Vec<(String, std::ffi::OsString)>> {
+    env_allow.map(|names| {
+        names
+            .iter()
+            .filter(|name| !RESERVED_ENV.contains(&name.as_str()))
+            .filter_map(|name| lookup(name).map(|value| (name.clone(), value)))
+            .collect()
+    })
+}
+
 fn spawn_proxy(
     argv: &[String],
+    env_allow: Option<&[String]>,
     admit: impl Fn(&str, Option<&str>, Option<f64>, &Value) -> Option<String> + 'static,
 ) -> Result<(), DeadboltError> {
     let mut cmd = Command::new(&argv[0]);
-    cmd.env_remove("DEADBOLT_TOKEN")
-        .env_remove("DEADBOLT_ADMISSION_TOKEN")
-        .env_remove("DEADBOLT_ACTION_GRANTS")
-        .env_remove("DEADBOLT_DB")
-        .env_remove("DEADBOLT_EVENTS")
-        .env_remove("DEADBOLT_SOCK")
-        .args(&argv[1..])
+    match child_env(env_allow, |name| std::env::var_os(name)) {
+        Some(vars) => {
+            cmd.env_clear();
+            for (name, value) in vars {
+                cmd.env(name, value);
+            }
+        }
+        None => {
+            for name in RESERVED_ENV {
+                cmd.env_remove(name);
+            }
+        }
+    }
+    cmd.args(&argv[1..])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
@@ -1606,5 +1692,42 @@ mod tests {
             "purpose_exceeded"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn env_allow_strips_unlisted_and_reserved_vars() {
+        let parent = |name: &str| match name {
+            "PATH" => Some(std::ffi::OsString::from("/usr/bin")),
+            "DOWNSTREAM_KEY" => Some(std::ffi::OsString::from("needed")),
+            "UNRELATED_INTEGRATION_KEY" => Some(std::ffi::OsString::from("must-not-leak")),
+            "DEADBOLT_TOKEN" => Some(std::ffi::OsString::from("operator")),
+            _ => None,
+        };
+        // Opt-in: only named, set, non-reserved variables reach the child.
+        let allow: Vec<String> = ["PATH", "DOWNSTREAM_KEY", "DEADBOLT_TOKEN", "MISSING"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let vars = child_env(Some(&allow), parent).unwrap();
+        let names: Vec<&str> = vars.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["PATH", "DOWNSTREAM_KEY"]);
+        // Empty allowlist strips everything; no flag keeps inheritance.
+        assert_eq!(child_env(Some(&[]), parent), Some(Vec::new()));
+        assert_eq!(child_env(None, parent), None);
+    }
+
+    #[test]
+    fn env_allow_rejects_invalid_names_and_dedupes() {
+        let bad: Vec<String> = vec!["1BAD".into()];
+        assert!(validate_env_allow(Some(&bad)).is_err());
+        let bad: Vec<String> = vec!["HAS SPACE".into()];
+        assert!(validate_env_allow(Some(&bad)).is_err());
+        let ok: Vec<String> = vec!["PATH".into(), " PATH ".into(), "".into()];
+        assert_eq!(
+            validate_env_allow(Some(&ok)).unwrap(),
+            Some(vec!["PATH".to_string()])
+        );
+        assert_eq!(validate_env_allow(None).unwrap(), None);
+        assert_eq!(validate_env_allow(Some(&[])).unwrap(), Some(Vec::new()));
     }
 }

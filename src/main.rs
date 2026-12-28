@@ -5,8 +5,8 @@ use std::process::ExitCode;
 
 use clap::{ArgAction, Parser, Subcommand};
 use deadbolt::{
-    bind_refused, default_bind_path, format_export, mcp_proxy, serve, ActionRequest, Deadbolt,
-    DeadboltConfig, DeadboltError, PolicyPatch,
+    bind_refused, default_bind_path, format_export, mcp_proxy_with_env_allow, serve, ActionRequest,
+    Deadbolt, DeadboltConfig, DeadboltError, PolicyPatch,
 };
 
 #[derive(Parser)]
@@ -190,6 +190,13 @@ enum Command {
         /// Bolt-on admit. Unix socket or `127.0.0.1:PORT`. Default is in-process.
         #[arg(long)]
         serve_sock: Option<PathBuf>,
+        /// Opt-in downstream environment allowlist, comma-separated and
+        /// repeatable (e.g. `--env-allow PATH,HOME`). When present, the child
+        /// receives only the named variables; `--env-allow ''` strips the
+        /// whole environment. DeadBolt token/location variables are always
+        /// removed. Omit to keep inherited-environment behavior.
+        #[arg(long = "env-allow", value_delimiter = ',')]
+        env_allow: Option<Vec<String>>,
         /// Child command. Everything after `--`.
         #[arg(last = true, required = true, allow_hyphen_values = true)]
         command: Vec<String>,
@@ -204,6 +211,8 @@ enum CredentialCommand {
         agent: String,
         #[arg(long)]
         id: String,
+        /// Seconds until fixed expiry. Default 3600 (1h, recommended);
+        /// values over 14400 (4h) print a warning. Range 1..=86400.
         #[arg(long, default_value_t = 3600)]
         ttl_secs: u64,
         #[arg(long)]
@@ -226,6 +235,8 @@ enum SupervisorCommand {
         agent: String,
         #[arg(long)]
         id: String,
+        /// Seconds until fixed expiry. Default 3600 (1h, recommended);
+        /// values over 14400 (4h) print a warning. Range 1..=86400.
         #[arg(long, default_value_t = 3600)]
         ttl_secs: u64,
         #[arg(long)]
@@ -271,6 +282,19 @@ enum ActionCommand {
         #[arg(long)]
         allow_legacy: bool,
     },
+}
+
+/// Recommended credential lifetime: 1 hour. Warn (never refuse) past 4 hours:
+/// a stolen bearer stays replayable until expiry or revocation.
+const RECOMMENDED_TTL_SECS: u64 = 3600;
+const LONG_TTL_WARN_SECS: u64 = 4 * 3600;
+
+fn warn_long_ttl(kind: &str, ttl_secs: u64) {
+    if ttl_secs > LONG_TTL_WARN_SECS {
+        eprintln!(
+            "warning: {kind} ttl {ttl_secs}s exceeds 4h; recommended default is {RECOMMENDED_TTL_SECS}s (1h). A stolen credential stays replayable until expiry or revocation — rotate and revoke promptly."
+        );
+    }
 }
 
 fn read_action(path: &std::path::Path) -> Result<ActionRequest, DeadboltError> {
@@ -358,6 +382,7 @@ fn run() -> Result<(), DeadboltError> {
                 ttl_secs,
                 out,
             } => {
+                warn_long_ttl("supervisor credential", ttl_secs);
                 let status = db.issue_supervisor_credential(&agent, &id, ttl_secs, &out)?;
                 println!(
                     "supervisor={} agent={} expires_at={}",
@@ -428,6 +453,7 @@ fn run() -> Result<(), DeadboltError> {
                 ttl_secs,
                 out,
             } => {
+                warn_long_ttl("admission credential", ttl_secs);
                 let status = db.issue_credential(&agent, &id, ttl_secs, &out)?;
                 println!(
                     "credential={} agent={} expires_at={}",
@@ -583,9 +609,16 @@ fn run() -> Result<(), DeadboltError> {
         Command::McpProxy {
             agent,
             serve_sock,
+            env_allow,
             command,
         } => {
-            mcp_proxy(&agent, &db, serve_sock.as_deref(), &command)?;
+            mcp_proxy_with_env_allow(
+                &agent,
+                &db,
+                serve_sock.as_deref(),
+                &command,
+                env_allow.as_deref(),
+            )?;
         }
         Command::Drill => unreachable!("drill handled above"),
     }
@@ -625,5 +658,80 @@ mod tests {
             panic!("wrong command")
         };
         assert_eq!(split_list(offline_tools), Some(Vec::new()));
+    }
+
+    #[test]
+    fn mcp_proxy_env_allow_is_opt_in_and_repeatable() {
+        let cli =
+            Cli::try_parse_from(["deadbolt", "mcp-proxy", "--agent", "A", "--", "server"]).unwrap();
+        let Command::McpProxy { env_allow, .. } = cli.command else {
+            panic!("wrong command")
+        };
+        assert_eq!(env_allow, None);
+
+        let cli = Cli::try_parse_from([
+            "deadbolt",
+            "mcp-proxy",
+            "--agent",
+            "A",
+            "--env-allow",
+            "PATH,HOME",
+            "--env-allow",
+            "DOWNSTREAM_KEY",
+            "--",
+            "server",
+        ])
+        .unwrap();
+        let Command::McpProxy { env_allow, .. } = cli.command else {
+            panic!("wrong command")
+        };
+        assert_eq!(
+            env_allow,
+            Some(vec![
+                "PATH".to_string(),
+                "HOME".to_string(),
+                "DOWNSTREAM_KEY".to_string()
+            ])
+        );
+
+        let cli = Cli::try_parse_from([
+            "deadbolt",
+            "mcp-proxy",
+            "--agent",
+            "A",
+            "--env-allow",
+            "",
+            "--",
+            "server",
+        ])
+        .unwrap();
+        let Command::McpProxy { env_allow, .. } = cli.command else {
+            panic!("wrong command")
+        };
+        assert_eq!(env_allow, Some(vec![String::new()]));
+    }
+
+    #[test]
+    fn credential_ttl_defaults_to_one_hour() {
+        let cli = Cli::try_parse_from([
+            "deadbolt",
+            "credential",
+            "issue",
+            "--agent",
+            "A",
+            "--id",
+            "k1",
+            "--out",
+            "/tmp/k1",
+        ])
+        .unwrap();
+        let Command::Credential {
+            command: CredentialCommand::Issue { ttl_secs, .. },
+        } = cli.command
+        else {
+            panic!("wrong command")
+        };
+        assert_eq!(ttl_secs, RECOMMENDED_TTL_SECS);
+        assert_eq!(LONG_TTL_WARN_SECS, 14_400);
     }
 }

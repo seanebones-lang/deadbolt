@@ -414,6 +414,25 @@ mod tests {
     }
 
     #[test]
+    fn steal_and_replay_revoked_credential_is_denied_with_evidence() {
+        let (dir, db) = fixture();
+        let stolen = issue(&dir, &db, "stolen-key");
+        assert_eq!(
+            db.admit_credential(&stolen, "A", "read", None),
+            Ok(AdmitDecision::Allow)
+        );
+        db.revoke_credential("stolen-key").unwrap();
+        // Replay of the exact stolen bearer after revocation denies.
+        assert_eq!(
+            db.admit_credential(&stolen, "A", "read", None),
+            Err(DeadboltError::TokenRequired)
+        );
+        let exported = db.export("A", false).unwrap();
+        assert!(exported.iter().any(|row| row.kind == "credential_revoke"));
+        assert!(!serde_json::to_string(&exported).unwrap().contains(&stolen));
+    }
+
+    #[test]
     fn credential_expiration_does_not_extend_or_consume_approval() {
         let (dir, db) = fixture();
         let secret = issue(&dir, &db, "key");

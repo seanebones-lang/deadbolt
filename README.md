@@ -13,10 +13,16 @@ stdio MCP server. Free under [Apache-2.0](LICENSE).
 read-only setup inspection and NextEleven's separate Swarm native integration
 lab, with their tested scopes and remaining limits.
 
-[![CI](https://github.com/seanebones-lang/deadbolt/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/seanebones-lang/deadbolt/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/seanebones-lang/deadbolt)](https://github.com/seanebones-lang/deadbolt/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![HOL trust score](https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fplugin%3Fslug%3Dseanebones-lang%252Fdeadbolt%26metric%3Dtrust)](https://hol.org/registry/plugins/seanebones-lang%2Fdeadbolt)
+
+> CI status: no CI badge is shown while GitHub Actions jobs for this
+> repository cannot start (account billing lock). A badge would report the
+> billing state, not the code. Changes are gated locally instead:
+> `cargo fmt --check`, `cargo test --locked`,
+> `cargo clippy --all-targets --locked -- -D warnings`, `deadbolt drill`,
+> and the evaluation script below. The badge returns when Actions runs again.
 
 ## SQLite security update: engine 2.0.2
 
@@ -150,7 +156,10 @@ one-shot admission from execution. `ensure` confirms record presence, not livene
 - Broad one-shot tool approvals and [exact-action grants](docs/ACTION-APPROVALS.md)
   for trusted integrations using the content-bound API.
 - [Scoped admission credentials](docs/CREDENTIALS.md) separate dispatch from
-  operator controls. `/spend` remains operator-only.
+  operator controls. `/spend` remains operator-only. Copy-paste
+  [policy templates](examples/policies/README.md) cover read-only clinical
+  lookup, capped payments and MSP ticket actions (policy shapes, not
+  compliance certification).
 - SQLite evidence, JSONL mirrors and per-agent incident exports.
 - Store or transport failure denies protected dispatch; malformed or unsuccessful
   responses never authorize the body.
